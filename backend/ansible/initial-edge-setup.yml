@@ -1,0 +1,107 @@
+- name: Initial Setup to Edge OS
+  hosts: edge_fleet
+  become: yes
+  gather_facts: yes
+
+  vars:
+    admin_user: sentinel
+    service_user: kronos
+    service_data_dir: /var/lib/kronos
+    service_config_dir: /etc/kronos
+
+  tasks:
+    # ---------------------------------------------------------
+    # 1. USER & PRIVILEGE SEPARATION (SENTINEL vs. KRONOS)
+    # ---------------------------------------------------------
+    - name: Grant passwordless sudo to sentinel for unattended Ansible runs
+      copy:
+        content: |
+          {{ admin_user }} ALL=(ALL) NOPASSWD: ALL
+        dest: "/etc/sudoers.d/010_{{ admin_user }}-nopasswd"
+        owner: root
+        group: root
+        mode: '0440'
+        validate: visudo -cf %s
+
+    - name: Create locked system user for running Kronos services
+      user:
+        name: "{{ service_user }}"
+        system: yes
+        shell: /usr/sbin/nologin
+        home: "{{ service_data_dir }}"
+        create_home: yes
+        password_lock: yes
+        groups: bluetooth,video,audio,render
+        append: yes
+
+    - name: Create persistent state and config directories owned by kronos
+      file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ service_user }}"
+        group: "{{ service_user }}"
+        mode: '0750'
+      loop:
+        - "{{ service_data_dir }}"
+        - "{{ service_config_dir }}"
+
+    # ---------------------------------------------------------
+    # 2. PRIVILEGED NETWORK WRAPPER FOR KRONOS
+    # ---------------------------------------------------------
+    - name: Deploy whitelisted nmcli service-controller wrapper
+      copy:
+        src: ./service-controller.sh
+        dest: /usr/local/bin/service-controller.sh
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Restrict kronos sudo access strictly to service-controller.sh
+      copy:
+        content: |
+          {{ service_user }} ALL=(ALL) NOPASSWD: /usr/local/bin/service-controller.sh *
+        dest: "/etc/sudoers.d/020_{{ service_user }}-wrapper"
+        owner: root
+        group: root
+        mode: '0440'
+        validate: visudo -cf %s
+
+    - name: Lock sentinel account password after SSH CA is configured
+      user:
+        name: "{{ admin_user }}"
+        password_lock: yes
+    - name: Install runtime packages for StreamSwitch edge fleet
+      ansible.builtin.apt:
+        name:
+          - libjemalloc2
+          - libportaudio2
+          - libasound2-plugins
+          - libgl1
+          - libglib2.0-0
+          - v4l-utils
+          - cec-utils
+          - mpv
+          - libmpv2
+          - bluez
+          - libgirepository-1.0-1
+          - gir1.2-glib-2.0
+          - libdbus-1-3
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Ensure bluetooth daemon is enabled and running
+      ansible.builtin.systemd:
+        name: bluetooth.service
+        enabled: true
+        state: started
+
+    - name: Grant kronos user access to audio, video, HDMI-CEC, and Bluetooth devices
+      ansible.builtin.user:
+        name: "{{ service_user }}"
+        groups:
+          - audio
+          - video
+          - bluetooth
+          - render
+        append: true
